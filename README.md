@@ -2,7 +2,6 @@
   <img src="docs/media/diffract.gif" alt="diffract — a calculated holographic wordmark passing through focus" width="900">
 </p>
 
-<p align="center"><strong>Electromagnetic diffraction, in three dimensions.</strong></p>
 <p align="center">
   <a href="#explore">Explore</a> &nbsp;·&nbsp;
   <a href="#run-locally">Run locally</a> &nbsp;·&nbsp;
@@ -12,9 +11,7 @@
 
 ---
 
-**diffract** lets you see the field between the optical element and the screen. Orbit an experiment, move a mirror, compare microscope images, or follow a detector through rings, caustics and knots.
-
-Forty-four setups explore diffraction, holography, interferometry, microscopy, resonant cavities and evanescent coupling. The three-dimensional field, electric and magnetic vectors, and detector all come from calculated complex fields. A small set of controls keeps the experiment in view; the deeper display settings stay tucked away.
+**diffract** was primarily made to visualise the EM field for 3D optical experiments - currently the setups are a mixed-bag ranging from stuff I found genuinely valuable to visualise vs interesting but relatively inscrutable setups from recent papers.
 
 ## Explore
 
