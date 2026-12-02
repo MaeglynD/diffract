@@ -8,6 +8,8 @@ import {SETUP_REFERENCES} from './setup-references.js';
 import {appearanceFor} from './display-presets.js';
 import {setupThemeCycle} from './themes.js';
 import {setupSettings,showElement,paintRange} from './settings.js';
+import {chooseProbePoint} from './vector-samples.js';
+import {createVectorProbe} from './vector-probe.js';
 import {setupGalleryMotion} from './gallery-motion.js';
 import {IMAGE_DEPTHS,IMAGE_NAMES,imageIcon} from './image-contours.js';
 import {spectrumUrl} from './spectrum-assets.js';
@@ -17,7 +19,7 @@ const requestedThumbnail=new URLSearchParams(location.search).get('thumbnail'),t
 function setupFromUrl(){const id=location.hash.slice(1);return EXPERIMENTS.some(e=>e.id===id)?id:EXPERIMENTS[0].id;}
 function linkSetup(id,replace=false){if(thumbnail)return;const url=new URL(location.href);url.hash=id;if(url.href!==location.href)history[replace?'replaceState':'pushState'](null,'',url);}
 linkSetup(initial,true);
-const state={id:initial,z:experiment(initial).z,phase:0,playing:!thumbnail,mode:'both',probe:null,sweeping:!thumbnail,sweepDirection:1,slitPhase:0,parameter:0,comparison:0};
+const state={id:initial,z:experiment(initial).z,phase:0,playing:!thumbnail,probe:null,sweeping:!thumbnail,sweepDirection:1,slitPhase:0,parameter:0,comparison:0};
 const previews=new Map(),full=new Map(),pending=new Map(),controllers=new Map();let requestedId=null,scene,volume,selection=0,preparationController,labelDirty=true,probeDirty=true,firstFrame=false,latestDrag=0,lastInteraction=0;
 function tex(element,value,display=false){if(element.dataset.texValue===value)return;element.dataset.texValue=value;katex.render(value,element,{displayMode:display,throwOnError:false,strict:'ignore',trust:false});}
 document.querySelectorAll('[data-tex]').forEach(el=>{if(!el.closest('#equations'))tex(el,el.dataset.tex,el.dataset.display==='true');});
@@ -45,7 +47,7 @@ function configureFocusStops(id){
 
 function loading(message,refining=false){$('loading').classList.toggle('ready',!message);$('loading').classList.toggle('refining',refining);$('loading-text').textContent=message||'';}
 function fail(error){$('error').hidden=false;$('error').textContent=error instanceof Error?error.message:String(error);loading('');}
-try{scene=new FieldScene($('stage'),z=>{state.sweeping=false;updateSweep();setDistance(z);},(x,y)=>setProbe({x,y}));scene.onError=fail;}catch(error){fail(`This visualization needs WebGL 2. ${error.message}`);}
+try{scene=new FieldScene($('stage'),z=>{state.sweeping=false;updateSweep();setDistance(z);},(x,y,z)=>setProbe({x,y,z}));scene.onError=fail;}catch(error){fail(`This visualization needs WebGL 2. ${error.message}`);}
 const settings=scene?setupSettings(scene,tex,initial):{options:appearanceFor(initial)},appearance=settings.options;
 if(scene)setupThemeCycle(scene,settings);
 if(thumbnail){Object.assign(appearance,{labels:false,axes:false,vectors:'none'});scene?.applyAppearance(appearance);}
@@ -155,23 +157,49 @@ function parameterTex(c,v){if(c.unit==='lambda')return c.symbol+'='+v.toFixed(2)
 function updateDistanceLabel(){
  const kind=experiment(state.id).interaction?.kind;if(kind==='parameter')tex($('experiment-value'),experiment(state.id).interaction.symbol?parameterTex(experiment(state.id).interaction,state.parameter):state.id==='absorber'?String.raw`\delta=${(state.parameter/Math.PI).toFixed(2)}\pi`:String.raw`${state.id==='michelson'?String.raw`\Delta z_{\rm m}`:'x_0'}=${(state.parameter*(experiment(state.id).interaction.sliderSign??1)).toFixed(2)}\lambda`);else if(kind==='cycle')tex($('experiment-value'),String.raw`\omega t=${(state.phase/Math.PI).toFixed(2)}\pi`);
 tex($('distance-value'),String.raw`z=${state.z.toFixed(1)}\lambda`);tex($('physical-distance'),String.raw`${(state.z*.532).toFixed(2)}\,\mu\mathrm m`);$('distance').setAttribute('aria-valuetext',`${state.z.toFixed(1)} wavelengths`);labelDirty=false;}
-function setProbe(point){if(point&&['sound-cell','circulator'].includes(state.id)&&Math.abs(point.y)>experiment(state.id).viewHeight)point=null;state.probe=point;scene?.setProbe(point);$('probe-readout').hidden=!point;$('clear-probe').hidden=!point;scene?.updatePreviewRect();probeDirty=true;}
-const probeSample=new Float32Array(10);
-function number(n){if(Math.abs(n)<1e-7)return '0';if(Math.abs(n)<.001){const [a,b]=n.toExponential(1).split('e');return `${a}\\!\\times\\!10^{${Number(b)}}`;}return n.toFixed(3);}
+function setProbe(point){
+ const e=experiment(state.id);
+ if(point&&Math.abs(point.y)>(e.viewHeight??e.half))point=null;
+ if(point){
+  settings.close?.();focusSeek=null;
+  if(state.sweeping){state.sweeping=false;updateSweep();}
+ }
+ state.probe=point;scene?.setProbe(point);$('probe-readout').hidden=!point;
+ probeDirty=true;
+ if(point&&volume)updateProbe();
+}
+const vectorProbe=createVectorProbe($('vector-probe'),tex);
+const probeSample=new Float32Array(10),probeAux=new Float32Array(10);
+let lastProbePhase=-1,lastProbeMix=0;
+function number(n){if(n===0)return '0';if(Math.abs(n)<.001){const [a,b]=n.toExponential(1).split('e');return `${a}\\!\\times\\!10^{${Number(b)}}`;}return n.toFixed(3);}
+function sampleProbeField(x,y,z,out){
+ if(z<0){
+  // The upstream glyphs show the incident +z plane wave, with its carrier
+  // restored at the selected position by the same phase as the outgoing field.
+  out.fill(0);out[0]=1;out[4]=-1;return out;
+ }
+ sampleField(volume,x,y,z,out);
+ if(scene.auxiliary&&!scene.auxiliary.knifeBank){
+  sampleField(scene.auxiliary,x,y,z,probeAux);
+  if(experiment(state.id).interaction?.aux){
+   const mix=scene.uniforms.auxiliaryMix.value;
+   for(let c=0;c<out.length;c++)out[c]+=mix*probeAux[c];
+  }else mixSlitPhase(out,probeAux,scene.uniforms.slitPhase.value);
+ }
+ return out;
+}
 function updateProbe(){
  if(!state.probe||!volume)return;
- const {x,y}=state.probe,probeZ=state.probe.z??state.z;
- sampleField(volume,x,y,probeZ,probeSample);
- if(scene.auxiliary&&!scene.auxiliary.knifeBank){
-  const aux=sampleField(scene.auxiliary,x,y,probeZ),interaction=experiment(state.id).interaction;
-  if(interaction?.aux){for(let c=0;c<10;c++)probeSample[c]+=state.comparison*aux[c];}
-  else mixSlitPhase(probeSample,aux,scene.uniforms.slitPhase.value);
+ const {x,y,z=state.z}=state.probe,mix=scene.uniforms.auxiliaryMix.value;
+ if(!probeDirty&&lastProbePhase===state.phase&&lastProbeMix===mix)return;
+ if(probeDirty||lastProbeMix!==mix){
+  sampleProbeField(x,y,z,probeSample);
+  scene.setProbeField(probeSample,x,y,z);
+  tex($('probe-coordinates'),String.raw`(x,y,z)=(${x.toFixed(2)},\,${y.toFixed(2)},\,${z.toFixed(2)})\lambda`);
+  tex($('probe-flux'),String.raw`\langle S_z\rangle/I_0=${number(normalizedFlux(probeSample))}`);
  }
- const phase=TAU*probeZ-state.phase,c=Math.cos(phase),s=Math.sin(phase),real=i=>probeSample[i]*c-probeSample[i+1]*s;
- tex($('probe-coordinates'),state.probe.z!=null?String.raw`(x,z)=(${state.probe.x.toFixed(1)},${probeZ.toFixed(1)})\lambda`:String.raw`(x,y)=(${state.probe.x.toFixed(1)},${state.probe.y.toFixed(1)})\lambda`);
- tex($('probe-electric'),String.raw`\frac{\mathbf E(t)}{E_0}=\bigl(0,\,${number(real(0))},\,${number(real(2))}\bigr)`);
- tex($('probe-magnetic'),String.raw`\frac{c\mathbf B(t)}{E_0}=\bigl(${number(real(4))},\,${number(real(6))},\,${number(real(8))}\bigr)`);
- tex($('probe-flux'),String.raw`\langle S_z\rangle/I_0=${number(normalizedFlux(probeSample))}`);probeDirty=false;
+ vectorProbe.update(probeSample,TAU*z-state.phase);
+ lastProbeMix=mix;lastProbePhase=state.phase;probeDirty=false;
 }
 function updateApparatusReference(id){
  const {note,links}=SETUP_REFERENCES[id];
@@ -183,7 +211,11 @@ function updateApparatusReference(id){
  }));
 }
 let detailsDirty=true;function updateDetails(){detailsDirty=false;const e=experiment(state.id);showElement(e,tex);updateApparatusReference(e.id);$('equation-title').textContent=e.name;$('experiment-description').textContent=e.description;tex($('boundary-equation'),e.formula,true);tex($('parameter-equation'),e.parameters,true);$('spectral-model-info').hidden=!!e.analytic;$('native-model-info').hidden=!e.analytic||!!e.bench;$('bench-model-info').hidden=!e.bench;}
-function updatePlay(){const label=state.playing?'Pause optical cycle':'Play optical cycle';$('play').setAttribute('aria-label',label);$('play').title=label;$('play-path').setAttribute('d',state.playing?'M7 4v12m6-12v12':'M6 3l10 7-10 7z');}
+function updatePlay(){
+ const label=state.playing?'Pause optical cycle':'Play optical cycle';
+ $('play').setAttribute('aria-label',label);$('play').title=label;
+ $('play-path').setAttribute('d',state.playing?'M7 4v12m6-12v12':'M6 3l10 7-10 7z');
+}
 function togglePlay(){state.playing=!state.playing;updatePlay();updateSweep();}
 $('play').addEventListener('click',togglePlay);$('reset').addEventListener('click',()=>scene?.resetView(false));
 $('distance').addEventListener('input',e=>{state.sweeping=false;updateSweep();setDistance(Number(e.target.value));});
@@ -192,21 +224,43 @@ function updateSweep(){const kind=experiment(state.id).interaction?.kind,active=
 function toggleSweep(){focusSeek=null;if(experiment(state.id).interaction?.kind==='cycle'){state.playing=!state.playing;updatePlay();}else state.sweeping=!state.sweeping;updateSweep();}
 $('sweep').addEventListener('click',toggleSweep);
 $('stage').addEventListener('pointermove',e=>{if(e.buttons)lastInteraction=performance.now();});
-$('clear-probe').addEventListener('click',()=>setProbe(null));
+function closeProbe(){setProbe(null);$('detector-image').focus({preventScroll:true});}
+$('clear-probe').addEventListener('click',closeProbe);
+document.addEventListener('keydown',event=>{
+ if(event.key==='Escape'&&state.probe&&!$('equations').open&&!$('app').classList.contains('settings-open')){
+  event.preventDefault();closeProbe();
+ }
+},true);
 let probing=false;
 $('detector-image').addEventListener('wheel',event=>{event.preventDefault();settings.setDetectorZoom(appearance.detectorZoom*Math.exp(-event.deltaY*.002));},{passive:false});
 $('detector-image').addEventListener('dblclick',()=>settings.setDetectorZoom(1));
 function previewProbe(x,y){const e=experiment(state.id);if(e.planPreview){const z=e.zMax/2+y;setProbe(z<0||z>e.zMax?null:{x,y:0,z});}else setProbe({x,y:y/(e.id==='sound-cell'?2.8:1)});}
 function probeFromPointer(e){const r=$('detector-image').getBoundingClientRect(),half=experiment(state.id).half/appearance.detectorZoom;previewProbe(Math.max(-half,Math.min(half,((e.clientX-r.left)/r.width*2-1)*half)),Math.max(-half,Math.min(half,(1-(e.clientY-r.top)/r.height*2)*half)));}
 $('detector-image').addEventListener('pointerdown',e=>{probing=true;e.currentTarget.setPointerCapture(e.pointerId);probeFromPointer(e);});$('detector-image').addEventListener('pointermove',e=>{if(probing)probeFromPointer(e);});$('detector-image').addEventListener('pointerup',()=>probing=false);$('detector-image').addEventListener('pointercancel',()=>probing=false);
-$('detector-image').addEventListener('keydown',e=>{if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key))return;e.preventDefault();const half=experiment(state.id).half/appearance.detectorZoom,p=state.probe||{x:0,y:0},step=half/30,y=p.z!=null?p.z-experiment(state.id).zMax/2:p.y*(state.id==='sound-cell'?2.8:1);previewProbe(Math.max(-half,Math.min(half,p.x+(e.key==='ArrowRight'?step:e.key==='ArrowLeft'?-step:0))),Math.max(-half,Math.min(half,y+(e.key==='ArrowUp'?step:e.key==='ArrowDown'?-step:0))));});
+$('detector-image').addEventListener('keydown',event=>{
+ if(event.key==='Enter'&&volume){
+  event.preventDefault();
+  setProbe(chooseProbePoint(experiment(state.id),state.z,appearance.detectorZoom,sampleProbeField));
+  return;
+ }
+ if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key))return;
+ event.preventDefault();
+ const e=experiment(state.id),half=e.half/appearance.detectorZoom,aspect=e.id==='sound-cell'?2.8:1;
+ const p=state.probe||{x:0,y:0},step=half/30;
+ const y=e.planPreview?(p.z??state.z)-e.zMax/2:p.y*aspect;
+ const upper=Math.min(half,e.planPreview?e.zMax/2:(e.viewHeight??e.half)*aspect);
+ previewProbe(Math.max(-half,Math.min(half,p.x+(event.key==='ArrowRight'?step:event.key==='ArrowLeft'?-step:0))),
+  Math.max(-upper,Math.min(upper,y+(event.key==='ArrowUp'?step:event.key==='ArrowDown'?-step:0))));
+});
 function openDetails(){warmDetails();if(detailsDirty)updateDetails();const dialog=$('equations');dialog.getAnimations().forEach(a=>a.cancel());dialog.showModal();dialog.animate([{opacity:0},{opacity:1}],{duration:220,easing:'ease-out'});}function closeDetails(){const dialog=$('equations');dialog.getAnimations().forEach(a=>a.cancel());dialog.animate([{opacity:1},{opacity:0}],{duration:160,easing:'ease-out'}).finished.then(()=>dialog.close()).catch(()=>{});}$('details').addEventListener('click',openDetails);$('optic-label').addEventListener('click',openDetails);$('close-details').addEventListener('click',closeDetails);$('equations').addEventListener('cancel',event=>{event.preventDefault();closeDetails();});
 $('equations').addEventListener('click',e=>{if(e.target!==$('equations'))return;const r=e.target.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeDetails();});
-$('phase').addEventListener('input',e=>{state.phase=Number(e.target.value)/1000*TAU;state.playing=false;updatePlay();updateSweep();probeDirty=true;});
+$('phase').addEventListener('input',e=>{
+ state.phase=Number(e.target.value)/1000*TAU;state.playing=false;updatePlay();updateSweep();updateProbe();
+});
 document.addEventListener('keydown',e=>{if(e.target.matches('input,textarea,select,button,[tabindex]')||$('equations').open)return;if(e.code==='Space'){e.preventDefault();toggleSweep();}if(e.key.toLowerCase()==='r')scene?.resetView(false);const item=EXPERIMENTS[Number(e.key)-1];if(item)selectExperiment(item.id);});
 document.addEventListener('keydown',e=>{if(!thumbnail||!['ArrowRight','ArrowLeft'].includes(e.key))return;e.preventDefault();const index=EXPERIMENTS.findIndex(x=>x.id===state.id),next=(index+(e.key==='ArrowRight'?1:-1)+EXPERIMENTS.length)%EXPERIMENTS.length;selectExperiment(EXPERIMENTS[next].id);});
 window.addEventListener('hashchange',()=>{const id=setupFromUrl();linkSetup(id,true);if(id!==requestedId)selectExperiment(id,true);});
-let last=performance.now(),lastRender=0,lastProbe=0,lastMetric=0,lastPhaseLabel=0,lastDistanceLabel=0,frameTimes=[];
+let last=performance.now(),lastRender=0,lastMetric=0,lastPhaseLabel=0,lastDistanceLabel=0,frameTimes=[];
 function animate(now){
  requestAnimationFrame(animate);
  const elapsed=now-last,dt=Math.min(.08,elapsed/1000);last=now;
@@ -222,11 +276,11 @@ function animate(now){
    if(z>=far||z<=near)state.sweepDirection*=-1;setDistance(Math.max(near,Math.min(far,z)),false);
   }}
   if(state.playing)state.phase=(state.phase+TAU*dt*appearance.speed)%TAU;if(interaction?.kind==='cycle'){labelDirty=true;$('experiment-parameter').value=state.phase;paintRange($('experiment-parameter'));}
-  if(labelDirty&&now-lastDistanceLabel>90){updateDistanceLabel();lastDistanceLabel=now;}if(state.probe&&(probeDirty||now-lastProbe>130)){updateProbe();lastProbe=now;}
+  if(labelDirty&&now-lastDistanceLabel>90){updateDistanceLabel();lastDistanceLabel=now;}
   if($('settings-toggle').getAttribute('aria-expanded')==='true'&&!$('vector-settings').hidden){$('phase').value=Math.round(state.phase/TAU*1000);paintRange($('phase'));if(now-lastPhaseLabel>125){tex($('phase-value'),String.raw`\omega t=${(state.phase/Math.PI).toFixed(2)}\pi`);lastPhaseLabel=now;}}
   // Leave GPU headroom for input/compositing, without reducing spatial quality.
   const frameBudget=Math.max(scene.computing?15.5:7.5,(scene.gpuFrameMs||0)*1.25);
-  if(now-lastRender<frameBudget)return;const renderInterval=now-lastRender;lastRender=now;scene.render(state.phase,now);
+  if(now-lastRender<frameBudget)return;const renderInterval=now-lastRender;lastRender=now;updateProbe();scene.render(state.phase,now);
   if(volume&&!firstFrame){firstFrame=true;$('app').dataset.firstFieldMs=(performance.now()-Number($('app').dataset.selectedAt||started)).toFixed(1);}
   if(latestDrag){$('app').dataset.detectorLatencyMs=(performance.now()-latestDrag).toFixed(2);$('app').dataset.cameraAfterInput=scene.camera.position.toArray().join(',');latestDrag=0;}
   frameTimes.push(renderInterval);if(frameTimes.length>60)frameTimes.shift();

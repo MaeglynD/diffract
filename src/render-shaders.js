@@ -1,28 +1,24 @@
 import {splineShader} from './knife-response.js';
 
-export const arrowFragment=`
-uniform float daylightMix;uniform vec3 color;uniform sampler2D elementDepth,elementColor,guideDepth,guideColor;
+export const overlayOcclusion=`
+uniform sampler2D elementDepth,elementColor,guideDepth,guideColor;
 uniform vec2 viewportSize,viewportOrigin;uniform bool showMask,showGuide;
-varying float shade,alpha;
-void main(){
- vec2 uv=(gl_FragCoord.xy-viewportOrigin)/viewportSize;float visibility=1.;
- if(showMask&&gl_FragCoord.z>texture2D(elementDepth,uv).r+.0000001)visibility*=1.-texture2D(elementColor,uv).a;
- if(showGuide&&gl_FragCoord.z>texture2D(guideDepth,uv).r+.0000001)visibility*=1.-texture2D(guideColor,uv).a;
- gl_FragColor=vec4(color*shade*(1.-.5*daylightMix),alpha*visibility);
+float opticalVisibilityAt(vec2 uv,float depth){
+ float visibility=1.;
+ if(showMask&&depth>texture2D(elementDepth,uv).r+.0000001)visibility*=1.-texture2D(elementColor,uv).a;
+ if(showGuide&&depth>texture2D(guideDepth,uv).r+.0000001)visibility*=1.-texture2D(guideColor,uv).a;
+ return visibility;
+}
+float opticalVisibility(){
+ return opticalVisibilityAt((gl_FragCoord.xy-viewportOrigin)/viewportSize,gl_FragCoord.z);
 }`;
 
-export const arrowVertex=`
-attribute vec3 origin,fieldReal,fieldImag,rightReal,rightImag,interference;attribute float carrier,envelope;
-uniform float timePhase,gain,opacity,zMax,incidentLength,reveal,slitPhase;uniform bool readable,linearMix;uniform float auxiliaryMix;varying float shade,alpha;
+export const arrowFragment=`
+${overlayOcclusion}
+uniform float daylightMix;uniform vec3 color;
+varying float shade,alpha;
 void main(){
- float phase=6.28318530718*carrier-timePhase,c=linearMix?auxiliaryMix:cos(slitPhase)-1.,s=linearMix?0.:sin(slitPhase);vec3 re=fieldReal+c*rightReal-s*rightImag,im=fieldImag+s*rightReal+c*rightImag;vec3 field=re*cos(phase)-im*sin(phase);float localEnvelope=sqrt(max(0.,envelope*envelope+(c*c+s*s)*interference.x+2.*(c*interference.y+s*interference.z)));if(readable)field/=max(localEnvelope,.04);float amp=length(field);
- vec3 d=amp>.00001?field/amp:vec3(0.,1.,0.),ref=abs(d.z)<.85?vec3(0.,0.,1.):vec3(1.,0.,0.);
- vec3 side=normalize(cross(d,ref)),third=cross(side,d);float width=min(1.,amp*5.);
- vec3 pos=origin+d*position.y*amp*gain+(side*position.x+third*position.z)*width;
- vec3 norm=side*normal.x+d*normal.y+third*normal.z;shade=.88+.12*abs(dot(norm,normalize(vec3(-1.,2.,3.))));
- alpha=smoothstep(.015,.10,amp)*opacity*(1.-smoothstep(zMax-4.,zMax,origin.x))*reveal;
- if(origin.x<0.)alpha*=incidentLength>0.? .65:0.;
- gl_Position=projectionMatrix*modelViewMatrix*vec4(pos,1.);
+ gl_FragColor=vec4(color*shade*(1.-.5*daylightMix),alpha*opticalVisibility());
 }`;
 
 const fieldSampling=`

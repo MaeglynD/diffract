@@ -10,13 +10,14 @@ import {verifyGpuVolume} from './gpu-validation.js';
 import {detectorPeak} from './volume-data.js';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {sampleVectorVolume} from './vector-samples.js';
+import {FieldGlyphs} from './field-glyphs.js';
 import {makeIllumination} from './setup-hardware.js';
 import {makeOpticalElement,plateHalf,isProgrammable} from './optical-element.js';
 import {makeBunnyModels,updateBunnySurface} from './bunny-model.js';
 import {layoutLabels} from './label-layout.js';
 import {makeTopology,planeIntersections,makeDesignCurves,updateIntersections} from './topology-view.js';
 import {makeImageGuides,updateImageGuides} from './image-guides.js';
-import {volumeVertex,volumeFragment,arrowVertex,arrowFragment,detectorVertex,detectorFragment} from './render-shaders.js';
+import {volumeVertex,volumeFragment,detectorVertex,detectorFragment} from './render-shaders.js';
 
 import {StudioTable,loadStudioMap,coatingUniforms} from './studio-light.js';
 import {DEFAULT_APPEARANCE} from './display-presets.js';
@@ -24,21 +25,12 @@ const PALETTES={cyan:[0x33dbf2,0x996eff,0x70e7f5,0xf5c778,0x145c78,0x80f0e3,0xff
 const shaderColor=value=>new THREE.Color(value).convertLinearToSRGB();
 function dispose(root){root.userData.disposed=true;root.userData.renderTarget?.dispose();root.traverse(o=>{for(const t of o.userData.textures||[])t.dispose();o.geometry?.dispose();for(const m of(Array.isArray(o.material)?o.material:[o.material])){if(!m?.map?.userData?.shared)m?.map?.dispose();m?.dispose();}});}
 function line(points,color=0x829ca5,opacity=.25){return new THREE.Line(new THREE.BufferGeometry().setFromPoints(points.map(p=>new THREE.Vector3(...p))),new THREE.LineBasicMaterial({color,transparent:true,opacity,depthWrite:false}));}
-function arrowGeometry(){
- const shaft=new THREE.CylinderGeometry(.035,.035,.78,8).translate(0,.39,0).toNonIndexed(),tip=new THREE.ConeGeometry(.105,.22,10).translate(0,.89,0).toNonIndexed(),g=new THREE.InstancedBufferGeometry();
- for(const name of['position','normal']){const a=shaft.attributes[name].array,b=tip.attributes[name].array,data=new Float32Array(a.length+b.length);data.set(a);data.set(b,a.length);g.setAttribute(name,new THREE.BufferAttribute(data,3));}
- shaft.dispose();tip.dispose();
- for(const name of['origin','fieldReal','fieldImag','rightReal','rightImag','interference'])g.setAttribute(name,new THREE.InstancedBufferAttribute(new Float32Array(4096*3),3).setUsage(THREE.DynamicDrawUsage));
- g.setAttribute('envelope',new THREE.InstancedBufferAttribute(new Float32Array(4096),1).setUsage(THREE.DynamicDrawUsage));
- g.setAttribute('carrier',new THREE.InstancedBufferAttribute(new Float32Array(4096),1).setUsage(THREE.DynamicDrawUsage));g.instanceCount=0;return g;
-}
-function makeArrows(color){const mesh=new THREE.Mesh(arrowGeometry(),new THREE.ShaderMaterial({vertexShader:arrowVertex,fragmentShader:arrowFragment,uniforms:{color:{value:shaderColor(color)},timePhase:{value:0},gain:{value:1.65},opacity:{value:.9},zMax:{value:56},incidentLength:{value:10},readable:{value:true},reveal:{value:1},slitPhase:{value:0}},transparent:true,depthWrite:false}));mesh.frustumCulled=false;mesh.layers.set(2);mesh.renderOrder=2;return mesh;}
 function energyTexture(data,nx,ny,nz){const t=texture3D(data,nx,ny,nz);t.format=THREE.RGBAFormat;return t;}
 function texture3D(data,nx=1,ny=1,nz=1){const t=new THREE.Data3DTexture(data,nx,ny,nz);t.format=THREE.RGBAFormat;t.type=THREE.HalfFloatType;t.minFilter=t.magFilter=THREE.LinearFilter;t.unpackAlignment=1;t.needsUpdate=true;return t;}
 
 export class FieldScene{
  constructor(container,onDistance,onProbe){
-  this.container=container;this.onDistance=onDistance;this.onProbe=onProbe;this.mode='both';this.z=29;this.half=17;this.zMax=56;this.options={...DEFAULT_APPEARANCE};
+  this.container=container;this.onDistance=onDistance;this.onProbe=onProbe;this.mode=DEFAULT_APPEARANCE.vectors;this.z=29;this.half=17;this.zMax=56;this.options={...DEFAULT_APPEARANCE};
   this.scene=new THREE.Scene();this.scene.background=new THREE.Color(0x10151b);this.camera=new THREE.PerspectiveCamera(36,1,.1,2000);
   this.catalogShade=document.querySelector('.top-shade');
   this.renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance'});this.renderer.setClearColor(0x071119,1);this.renderer.setPixelRatio(document.body.classList.contains('thumbnail-export')?.5:Math.min(devicePixelRatio||1,1.5));this.renderer.autoClear=false;this.gpuTimer=this.renderer.getContext().getExtension('EXT_disjoint_timer_query_webgl2');this.renderer.outputColorSpace=THREE.SRGBColorSpace;container.appendChild(this.renderer.domElement);
@@ -54,7 +46,6 @@ export class FieldScene{
   Object.assign(this.uniforms,{knifeBank:{value:false},knifeLayout:{value:new THREE.Vector3()},axialFeather:{value:0},bladeInterval:{value:new THREE.Vector3()},liveField:{value:false},liveElectric:{value:new THREE.Texture()},liveMagnetic:{value:new THREE.Texture()},liveExtra:{value:new THREE.Texture()},detectorExtent:{value:new THREE.Vector2(17,17)}});
   this.volumeMaterial=new THREE.ShaderMaterial({glslVersion:THREE.GLSL3,vertexShader:volumeVertex,fragmentShader:volumeFragment,uniforms:this.uniforms,transparent:true,side:THREE.BackSide,depthWrite:false,depthTest:false});
   this.volumeMesh=new THREE.Mesh(new THREE.BoxGeometry(66,34,34).translate(23,0,0),this.volumeMaterial);this.volumeMesh.layers.set(1);this.volumeMesh.visible=false;this.volumeMesh.frustumCulled=false;this.volumeMesh.renderOrder=0;this.scene.add(this.volumeMesh);
-  this.eArrows=makeArrows(PALETTES.cyan[2]);this.bArrows=makeArrows(PALETTES.cyan[3]);this.scene.add(this.eArrows,this.bArrows);
   this.detectorUniforms={...this.uniforms,detectorZ:{value:32},peak:{value:1},detectorOpacity:{value:.92},probe:{value:new THREE.Vector2(.5,.5)},showProbe:{value:false},isPreview:{value:false},previewAlpha:{value:1}};
   this.detectorUniforms.detectorZoom={value:1};this.detectorUniforms.planPreview={value:false};this.detectorUniforms.previewAspect={value:1};this.detectorUniforms.planProbe={value:new THREE.Vector2(-1,-1)};
   Object.assign(this.uniforms,{detectorZ:this.detectorUniforms.detectorZ,peak:this.detectorUniforms.peak,detectorOpacity:this.detectorUniforms.detectorOpacity,probe:this.detectorUniforms.probe,showProbe:this.detectorUniforms.showProbe,showMask:{value:true},showDetector:{value:true},showGuide:{value:false},maskOpacity:{value:.44},maskMap:{value:new THREE.Texture()},viewportSize:{value:new THREE.Vector2()},viewportOrigin:{value:new THREE.Vector2()},inverseProjection:{value:this.camera.projectionMatrixInverse},inverseView:{value:this.camera.matrixWorld}});
@@ -62,12 +53,14 @@ export class FieldScene{
   this.depthTarget=new THREE.WebGLRenderTarget(1,1,{depthTexture:new THREE.DepthTexture(1,1)});this.depthTarget.texture.generateMipmaps=false;
   this.guideTarget=new THREE.WebGLRenderTarget(1,1,{depthTexture:new THREE.DepthTexture(1,1)});this.guideTarget.texture.generateMipmaps=false;
   Object.assign(this.uniforms,{elementDepth:{value:this.elementTarget.depthTexture},elementColor:{value:this.elementTarget.texture},clipObject:{value:false},objectFront:{value:new THREE.Texture()},fieldOrigin:{value:new THREE.Vector3()},fieldSign:{value:new THREE.Vector3(1,1,1)},travelMax:{value:56},sceneDepth:{value:this.depthTarget.depthTexture},guideDepth:{value:this.guideTarget.depthTexture},guideColor:{value:this.guideTarget.texture}});
-  for(const arrows of[this.eArrows,this.bArrows])for(const key of['daylightMix','linearMix','auxiliaryMix','elementDepth','elementColor','guideDepth','guideColor','viewportSize','viewportOrigin','showMask','showGuide'])arrows.material.uniforms[key]=this.uniforms[key];
+  this.glyphs=new FieldGlyphs(this.uniforms,this.renderer.getPixelRatio());this.scene.add(this.glyphs);
   this.detectorMaterial=new THREE.ShaderMaterial({glslVersion:THREE.GLSL3,vertexShader:detectorVertex,fragmentShader:detectorFragment,uniforms:this.detectorUniforms,side:THREE.DoubleSide,transparent:true,depthWrite:false,depthTest:true});
   this.detector=new THREE.Group();this.screen=new THREE.Mesh(new THREE.PlaneGeometry(1,1),this.detectorMaterial);this.screen.rotation.y=Math.PI/2;this.screen.visible=false;this.screen.renderOrder=3;this.detector.add(this.screen);this.frame=new THREE.Group();this.frame.layers.set(2);this.detector.add(this.frame);this.scene.add(this.detector);
-  this.previewScene=new THREE.Scene();this.previewCamera=new THREE.OrthographicCamera(-1,1,1,-1,0,2);this.previewCamera.position.z=1;this.previewMaterial=this.detectorMaterial.clone();this.previewMaterial.uniforms={...this.detectorUniforms,isPreview:{value:true}};this.previewMaterial.transparent=true;this.previewScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2,2),this.previewMaterial));
+  this.previewScene=new THREE.Scene();this.previewCamera=new THREE.OrthographicCamera(-1,1,1,-1,0,2);this.previewCamera.position.z=1;this.previewMaterial=this.detectorMaterial.clone();this.previewMaterial.uniforms={...this.detectorUniforms,isPreview:{value:true},showProbe:{value:false}};this.previewMaterial.transparent=true;this.previewScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2,2),this.previewMaterial));
   this.transitionScene=new THREE.Scene();this.transitionMaterial=new THREE.ShaderMaterial({uniforms:{map:{value:null},alpha:{value:0}},vertexShader:'varying vec2 uv2;void main(){uv2=uv;gl_Position=vec4(position,1.);}',fragmentShader:'uniform sampler2D map;uniform float alpha;varying vec2 uv2;void main(){gl_FragColor=vec4(texture2D(map,uv2).rgb,alpha);}',transparent:true,depthTest:false,depthWrite:false});this.transitionScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2,2),this.transitionMaterial));this.previewElement=document.getElementById('detector-image');
-  this.probeMesh=new THREE.Mesh(new THREE.SphereGeometry(.1,12,8),new THREE.MeshBasicMaterial({color:0xffffff,depthTest:false}));this.probeMesh.visible=false;this.probeMesh.layers.set(2);this.probeMesh.renderOrder=6;this.scene.add(this.probeMesh);
+  this.instrumentElements=[this.previewElement.closest('.detector-ui'),document.getElementById('probe-readout')];
+  this.instrumentBounds=[];this.instrumentObserver=new ResizeObserver(()=>this.updatePreviewRect());
+  for(const element of this.instrumentElements)this.instrumentObserver.observe(element);
   this.resizeObserver=new ResizeObserver(()=>this.resize());this.resizeObserver.observe(container);this.resizeObserver.observe(this.previewElement);this.resizeObserver.observe(document.getElementById('scene-space'));this.bindInteraction();this.resize();
   this.renderer.domElement.addEventListener('webglcontextlost',event=>{event.preventDefault();this.onError?.('The graphics context was interrupted. Reload to restore it.');});
  }
@@ -246,13 +239,16 @@ export class FieldScene{
   const old=this.options;this.options={...old,...options};const o=this.options,u=this.uniforms,p=PALETTES[o.palette]||PALETTES.cyan;
   u.planeSampling.value=o.planeSampling==='instantaneous'?1:0;u.phaseReference.value=o.phaseReference==='instantaneous'?1:0;u.phaseHue.value={cyan:0,amber:1.05,silver:2.1}[o.palette];u.opacity.value=o.opacity;u.threshold.value=o.threshold;u.exposure.value=o.exposure;u.displayMode.value={field:0,energy:1,phase:2}[o.display];u.incidentLength.value=o.incident?this.incidentLength||0:0;
   u.positiveColor.value.copy(shaderColor(p[0]));u.negativeColor.value.copy(shaderColor(p[1]));u.lowColor.value.copy(shaderColor(p[4]));u.midColor.value.copy(shaderColor(p[5]));u.highColor.value.copy(shaderColor(p[6]));
-  for(const[mesh,color]of[[this.eArrows,p[2]],[this.bArrows,p[3]]]){mesh.material.uniforms.color.value.copy(shaderColor(color));mesh.material.uniforms.opacity.value=o.display==='field'?.9:.58;mesh.material.uniforms.gain.value=o.gain;mesh.material.uniforms.readable.value=o.vectorScale==='readable';mesh.material.uniforms.zMax.value=this.zMax;mesh.material.uniforms.incidentLength.value=u.incidentLength.value;}
+  this.glyphs.setAppearance(o,[p[2],p[3]]);
   this.detectorUniforms.detectorOpacity.value=o.detectorOpacity;u.maskOpacity.value=o.maskOpacity;u.showMask.value=this.experiment?.kind!=='beams';for(const material of this.optic.userData.surfaces||[])material.uniforms.opacity.value=o.maskOpacity;if(this.optic.userData.glassMaterial)this.optic.userData.glassMaterial.uniforms.opacity.value=o.maskOpacity;u.showDetector.value=o.detector&&(!this.experiment?.cameraSensor||Math.abs(this.z-this.experiment.cameraSensor.z)>.02);u.showGuide.value=!!this.models.userData.target&&o.surfaceGuide;this.illumination.visible=o.incident;this.detector.visible=u.showDetector.value;this.track.visible=o.axes;
   if(this.models.userData.target){this.models.userData.target.visible=o.surfaceGuide;this.models.userData.target.material.uniforms.color.value.copy(shaderColor(p[2]));this.models.userData.recording.userData.wave.material.uniforms.opacity.value=o.opacity*.44;}
   this.topology.visible=this.experiment?.vortex?o.vortexLines:o.surfaceGuide;
   u.volumeContrast.value=o.volumeContrast;u.focusWindow.value.set(...(o.focusEmphasis&&this.experiment?.focusWindow||[-1,-1]));
   for(const id of ['optic-label','incident-label','source-label','target-label','sensor-label','processor-label','object-light-label','reference-light-label','vortex-label'])if(!o.labels)document.getElementById(id).hidden=true;
-  if(force||old.density!==o.density){if(!force)this.prepareVectorSamples();this.updateArrows();}this.setMode(o.vectors);
+  const resample=old.density!==o.density||old.vectorLayout!==o.vectorLayout;
+  if(resample)this.prepareVectorSamples();
+  if(force||resample)this.updateArrows();
+  this.setMode(o.vectors);
   document.getElementById('app').dataset.display=o.display;document.getElementById('app').dataset.vectorGain=String(o.gain);
   if(this.volume&&(force||old.detectorExposure!==o.detectorExposure||old.vortexLines!==o.vortexLines||old.detector!==o.detector||old.surfaceGuide!==o.surfaceGuide))this.setDistance(this.z);
   this.detectorUniforms.detectorZoom.value=o.detectorZoom;this.updateCameraMarks();
@@ -268,8 +264,8 @@ export class FieldScene{
    const sample=bladeSampler(this.volume,volume);this.bladeKnots=bladeInterval(0);this.volume.liveSampler=(x,y,z,out)=>sample(this.bladeKnots,x,y,z,out);}
   this.prepareVectorSamples();this.updateArrows();}
  setComparison(value){this.uniforms.linearMix.value=true;this.uniforms.auxiliaryMix.value=value;this.optic.userData.setComparison?.(value,this.auxiliary?.commands);if(this.optic.userData.phaseDot)this.optic.userData.phaseDot.visible=value<.5;document.getElementById('app').dataset.comparison=String(value);this.updateCameraMarks();}
- setSlitPhase(phase){this.uniforms.slitPhase.value=phase;this.eArrows.material.uniforms.slitPhase.value=this.bArrows.material.uniforms.slitPhase.value=phase;document.getElementById('app').dataset.slitPhase=String(phase);}
- setMode(mode){if(this.live&&this.mode!==mode)this.liveVectorsDirty=true;this.mode=mode;this.eArrows.visible=mode==='electric'||mode==='both';this.bArrows.visible=mode==='magnetic'||mode==='both';this.uniforms.fieldMode.value=0;}
+ setSlitPhase(phase){this.uniforms.slitPhase.value=phase;document.getElementById('app').dataset.slitPhase=String(phase);}
+ setMode(mode){if(this.live&&this.mode!==mode)this.liveVectorsDirty=true;this.mode=mode;this.glyphs.setMode(mode);this.uniforms.fieldMode.value=0;}
  buildTrack(){
   dispose(this.track);this.track.clear();const y=0,start=-this.incidentLength;
   this.track.position.y=-this.viewHeight-1.2;
@@ -289,9 +285,20 @@ export class FieldScene{
   const nodes=this.options.vortexLines?planeIntersections(this.topology.userData.lines,this.z).slice(0,12):[];this.uniforms.nodalCount.value=nodes.length;nodes.forEach((p,i)=>this.uniforms.nodalPoints.value[i].set(p[0]/(2*this.half)+.5,p[1]/(2*this.half)+.5));
   updateIntersections(this.topology,nodes,this.z,this.options.detector);
   updateImageGuides(this.topology,this.z);
-  if(this.probePoint)this.probeMesh.position.set((this.probePoint.z??this.z)+.005,this.probePoint.y,-this.probePoint.x);
+  if(this.probePoint)this.updateProbeMarkers();
  }
- setProbe(point){this.probePoint=point;this.probeMesh.visible=!!point;this.detectorUniforms.showProbe.value=!!point;if(point){this.detectorUniforms.probe.value.set(point.x/(2*this.half)+.5,point.y/(2*this.half)+.5);this.probeMesh.position.set((point.z??this.z)+.005,point.y,-point.x);this.detectorUniforms.planProbe.value.set(point.x/(2*this.half)+.5,((point.z??this.z)-this.zMax/2)/(2*this.half)+.5);}}
+ setProbe(point){this.probePoint=point;this.updateProbeMarkers();if(!point)this.setProbeField(null);}
+ updateProbeMarkers(){
+  const p=this.probePoint,u=this.detectorUniforms,z=p?.z??this.z;
+  u.showProbe.value=!!p&&Math.abs(z-this.z)<.00001;
+  this.previewMaterial.uniforms.showProbe.value=u.planPreview.value
+   ? !!p&&Math.abs(p.y)<.00001&&z>=0&&z<=this.zMax : u.showProbe.value;
+  if(p){
+   u.probe.value.set(p.x/(2*this.half)+.5,p.y/(2*this.half)+.5);
+   u.planProbe.value.set(p.x/(2*this.half)+.5,(z-this.zMax/2)/(2*this.half)+.5);
+  }
+ }
+ setProbeField(field,x,y,z){this.glyphs.setProbeField(field,x,y,z);}
  setExperimentParameter(value){
   if(this.experiment?.interaction?.sampleScan){this.liveParameter=value;this.optic.userData.setParameter(value);this.updateCameraMarks();document.getElementById('app').dataset.parameter=String(value);return;}
   if(this.auxiliary?.knifeBank){
@@ -306,18 +313,20 @@ export class FieldScene{
   if(this.experiment.id==='grin')this.volume.vectorBounds=Array.from({length:32},(_,i)=>({z:.4+i/31*(this.experiment.zMax-1),xmin:-3.8,xmax:3.8,ymin:-.9,ymax:.9,peak:1}));
   document.getElementById('app').dataset.parameter=String(value);
  }
- prepareVectorSamples(){if(this.volume)this.vectorSamples=sampleVectorVolume(this.volume,this.options.density,this.auxiliary?.knifeBank?null:this.auxiliary);}
+ prepareVectorSamples(){if(this.volume)this.vectorSamples=sampleVectorVolume(this.volume,this.options.density,this.auxiliary?.knifeBank?null:this.auxiliary,this.options.vectorLayout);}
  updateArrows(){
   if(!this.vectorSamples)return;const samples=[...this.vectorSamples];
-  if(this.incidentLength){const h=plateHalf(this.experiment)*.42;for(const z of[-7.7,-4.4,-1.2])for(let iy=-1;iy<=1;iy++)for(let ix=-1;ix<=1;ix++)samples.push({origin:[z,iy*h,-ix*h],er:[0,1,0],ei:[0,0,0],br:[0,0,1],bi:[0,0,0],z,envelope:1});}
-  for(const[mesh,re,im]of[[this.eArrows,'er','ei'],[this.bArrows,'br','bi']]){
-   for(let i=0;i<samples.length;i++){const s=samples[i];mesh.geometry.attributes.origin.array.set(s.origin,i*3);mesh.geometry.attributes.fieldReal.array.set(s[re],i*3);mesh.geometry.attributes.fieldImag.array.set(s[im],i*3);mesh.geometry.attributes.carrier.array[i]=s.z;mesh.geometry.attributes.envelope.array[i]=s.envelope;mesh.geometry.attributes.rightReal.array.set(s.right?s.right[re]:[0,0,0],i*3);mesh.geometry.attributes.rightImag.array.set(s.right?s.right[im]:[0,0,0],i*3);mesh.geometry.attributes.interference.array.set(s.interference||[0,0,0],i*3);}
-   for(const a of Object.values(mesh.geometry.attributes))if(a.isInstancedBufferAttribute)a.needsUpdate=true;mesh.geometry.instanceCount=samples.length;
-  }
+  if(this.incidentLength){const h=plateHalf(this.experiment)*.42,rows=this.options.vectorLayout==='section'?[0]:[-1,0,1];for(const z of[-7.7,-4.4,-1.2])for(const iy of rows)for(let ix=-1;ix<=1;ix++)samples.push({origin:[z,iy*h,-ix*h],er:[0,1,0],ei:[0,0,0],br:[0,0,1],bi:[0,0,0],z,envelope:1});}
+  this.glyphs.setSamples(samples);
   document.getElementById('app').dataset.vectorSamples=String(samples.length);
  }
  resize(){const width=this.container.clientWidth,height=this.container.clientHeight,r=document.getElementById('scene-space').getBoundingClientRect();if(!width||!height)return;const change=this.width!==width||this.height!==height||this.mainWidth!==r.width||this.mainHeight!==r.height;this.width=width;this.height=height;this.mainWidth=r.width;this.mainHeight=r.height;this.renderer.setSize(width,height);const ratio=this.renderer.getPixelRatio(),rw=Math.round(r.width*ratio),rh=Math.round(r.height*ratio);this.depthTarget.setSize(rw,rh);this.elementTarget.setSize(rw,rh);this.guideTarget.setSize(rw,rh);this.uniforms.viewportSize.value.set(rw,rh);this.uniforms.viewportOrigin.value.set(0,Math.round((height-r.height)*ratio));this.transitionTexture?.dispose();this.transitionTexture=new THREE.FramebufferTexture(rw,rh);this.transitionMaterial.uniforms.map.value=this.transitionTexture;this.camera.aspect=r.width/r.height;this.updatePreviewRect();this.camera.updateProjectionMatrix();if(change)this.resetView(true);}
- updatePreviewRect(){const r=this.previewElement.getBoundingClientRect();this.previewRect={x:r.left,y:this.height-r.bottom,width:r.width,height:r.height};}
+ updatePreviewRect(){
+  const r=this.previewElement.getBoundingClientRect();
+  this.previewRect={x:r.left,y:this.height-r.bottom,width:r.width,height:r.height};
+  this.instrumentBounds=this.instrumentElements.map(el=>el.getBoundingClientRect()).filter(rect=>rect.width&&rect.height)
+   .map(rect=>({x:rect.left,y:rect.top,w:rect.width,h:rect.height}));
+ }
  resetView(immediate=false,view='3d'){
   const bunny=this.experiment?.object==='bunny',start=this.experiment?.analytic?0:bunny?-104:this.experiment?.kind==='beams'?-14:-28,target=new THREE.Vector3((this.zMax+start)*.5,0,0),direction=new THREE.Vector3(...({side:[0,.07,1],end:[1,.04,.001],field:[-.58,.43,1],'3d':this.experiment?.viewDirection||[-.58,.43,1]}[view]||[-.58,.43,1])).normalize();
   const capture=document.body.classList.contains('thumbnail-export'),mobile=this.width<1100&&this.height>this.width,galleryBottom=document.getElementById('experiments').getBoundingClientRect().bottom,bottomReserve=mobile?this.previewRect.height+100:60,usableW=this.mainWidth-(capture?65:mobile?30:this.previewRect.width+72),usableH=capture?this.mainHeight-45:this.mainHeight-galleryBottom-bottomReserve-25;
@@ -327,7 +336,15 @@ export class FieldScene{
   this.camera.setViewOffset(this.mainWidth,this.mainHeight,horizontalOffset,verticalOffset,this.mainWidth,this.mainHeight);this.camera.updateProjectionMatrix();
   if(capture)target.set(bunny?-70:-6,0,0);
   const right=new THREE.Vector3().crossVectors(this.camera.up,direction).normalize(),up=new THREE.Vector3().crossVectors(direction,right),tan=Math.tan(THREE.MathUtils.degToRad(18));let distance=this.experiment?.analytic?5:30;
-  const points=capture||this.experiment?.fitApparatus?[]:(this.vectorSamples||[]).map(s=>s.origin),h=this.experiment?plateHalf(this.experiment):this.half;
+  const points=[],h=this.experiment?plateHalf(this.experiment):this.half;
+  // Fit the illuminated beam, independent of the chosen glyph layout or density.
+  if(!capture&&!this.experiment?.fitApparatus){
+   for(const field of [this.volume,this.auxiliary]){
+    for(const b of field?.vectorBounds||[]){
+     for(const x of [b.xmin,b.xmax])for(const y of [b.ymin,b.ymax])points.push([b.z,y,-x]);
+    }
+   }
+  }
   if(!capture)points.push(...(this.optic.userData.fit||[]));
   if(bunny)for(const x of[-103,-40])for(const y of[-29,28])for(const z of[-19,25])points.push([x,y,z]);if(!capture||!bunny)for(const point of this.illumination.userData.fit||[])points.push(point);
   if((!capture||!bunny)&&!this.experiment?.analytic)for(const y of[-h,h+1.8])for(const z of[-h,h])for(const x of[start,0])points.push([x,y,z]);
@@ -341,9 +358,25 @@ export class FieldScene{
   else this.cameraTween={from:this.camera.position.clone(),to:position,fromTarget:this.controls.target.clone(),target,start:performance.now()};
  }
  bindInteraction(){
-  const ray=new THREE.Raycaster();let down;
-  this.renderer.domElement.addEventListener('pointerdown',e=>{down={x:e.clientX,y:e.clientY};this.cameraTween=null;this.transitionStart=0;});
-  this.renderer.domElement.addEventListener('pointerup',e=>{if(!down||e.clientX>this.mainWidth||e.clientY>this.mainHeight||Math.hypot(e.clientX-down.x,e.clientY-down.y)>4||!this.volume||!this.options.detector)return;ray.setFromCamera(new THREE.Vector2(e.clientX/this.mainWidth*2-1,1-e.clientY/this.mainHeight*2),this.camera);const hit=ray.intersectObject(this.screen)[0];if(hit)this.onProbe(-hit.point.z,hit.point.y);});
+  const ray=new THREE.Raycaster(),canvas=this.renderer.domElement;let down;
+  canvas.addEventListener('pointerdown',e=>{
+   down=e.isPrimary&&e.button===0?{pointer:e.pointerId,x:e.clientX,y:e.clientY}:null;
+   this.cameraTween=null;this.transitionStart=0;
+  });
+  const moved=e=>Math.hypot(e.clientX-down.x,e.clientY-down.y)>4;
+  canvas.addEventListener('pointermove',e=>{if(down&&e.pointerId===down.pointer&&moved(e))down=null;});
+  canvas.addEventListener('pointercancel',()=>{down=null;});
+  canvas.addEventListener('pointerup',e=>{
+   const tap=down&&down.pointer===e.pointerId&&e.button===0&&!moved(e);down=null;
+   if(!tap||!this.volume)return;
+   const rect=canvas.getBoundingClientRect(),u=(e.clientX-rect.left)/this.mainWidth,v=1-(e.clientY-rect.top)/this.mainHeight;
+   if(u<0||u>1||v<0||v>1)return;
+   const sample=this.glyphs.pick(this.renderer,this.camera,u,v,e.pointerType==='touch'?10:6);
+   if(sample){const [z,y,minusX]=sample.origin;this.onProbe(-minusX,y,z);return;}
+   if(!this.options.detector)return;
+   ray.setFromCamera(new THREE.Vector2(u*2-1,v*2-1),this.camera);
+   const hit=ray.intersectObject(this.screen)[0];if(hit)this.onProbe(-hit.point.z,hit.point.y);
+  });
   const handle=document.getElementById('detector-handle');
   handle.addEventListener('pointerdown',e=>{
    if(e.button!==0||this.drag)return;
@@ -482,15 +515,15 @@ export class FieldScene{
    table.renderContact(this.renderer,this.scene,studioStrength,this.optic.userData.handle?this.liveParameter:null,this.lightRig.key);
   }
   if(this.cameraTween){const t=this.cameraTween,f=Math.min(1,(now-t.start)/380),s=1-(1-f)**3;this.camera.position.lerpVectors(t.from,t.to,s);this.controls.target.lerpVectors(t.fromTarget,t.target,s);if(f===1)this.cameraTween=null;}
-  this.uniforms.reveal.value=1;this.eArrows.material.uniforms.reveal.value=this.bArrows.material.uniforms.reveal.value=1;
-  if(!this.drag)this.controls.update();this.camera.updateMatrixWorld();this.studioUniforms.studioDirection.value.copy(this.lightRig.key.position).transformDirection(this.camera.matrixWorldInverse);this.uniforms.timePhase.value=phase;this.eArrows.material.uniforms.timePhase.value=this.bArrows.material.uniforms.timePhase.value=phase;
+  this.uniforms.reveal.value=1;
+  if(!this.drag)this.controls.update();this.camera.updateMatrixWorld();this.studioUniforms.studioDirection.value.copy(this.lightRig.key.position).transformDirection(this.camera.matrixWorldInverse);this.uniforms.timePhase.value=phase;
   this.labelItems=[];this.positionLabel('detector-handle',this.optic.userData.handle?this.optic.userData.handle(this.liveParameter):[this.z,-this.viewHeight-1.2,0],!!this.optic.userData.handle||this.options.detector&&(!this.experiment?.interaction||this.experiment.interaction.kind==='distance'));
   (this.optic.userData.labels||[]).forEach((label,i)=>this.positionLabel('bench-label-'+i,label.p,this.options.labels));
   if(this.options.labels){if(this.experiment){const h=plateHalf(this.experiment);this.positionLabel('optic-label',this.optic.userData.label||[0,h+1.1,0],!this.optic.userData.labels?.length);this.positionLabel('incident-label',[-10,h*.94+2,0],this.options.incident&&!this.experiment.analytic&&this.experiment.kind!=='beams');}const bunny=this.experiment?.object==='bunny';this.positionLabel('source-label',[-75,-18,0],bunny);this.positionLabel('sensor-label',[-42,22,0],bunny);this.positionLabel('processor-label',[-41,-30,23],bunny);this.positionLabel('object-light-label',[-57,20,27],bunny);this.positionLabel('reference-light-label',[-64,27,-7],bunny);this.positionLabel('target-label',[32,23,0],this.experiment?.object==='bunny'&&this.options.surfaceGuide);}
   this.positionLabel('vortex-label',[this.experiment?.vortex?22:32,6.5,0],!!(this.options.labels&&this.experiment?.vortex&&this.options.vortexLines));
   const imageGuide=this.experiment?.id==='metamorphosis'?(this.topology.userData.imageGuides||[]).find(g=>Math.abs(g.z-this.z)<3):null;const designLabel=document.getElementById('design-label'),designText=imageGuide?imageGuide.name+' · guide':'Design curves';if(designLabel.textContent!==designText)designLabel.textContent=designText;this.positionLabel('design-label',[imageGuide?.z||40,10,0],!!(this.options.labels&&this.options.surfaceGuide&&(this.experiment?.id==='saturn'||imageGuide)));
   this.positionLabel('obstacle-label',[this.experiment?.interfaceZ||0,5,0],!!(this.options.labels&&this.experiment?.interfaceZ));
-  layoutLabels(this.labelItems,this.width,this.height,this.previewRect);
+  layoutLabels(this.labelItems,this.width,this.height,this.instrumentBounds);
   const bg=this.scene.background;renderer.setScissorTest(false);this.scene.background=null;
   // Mesh depth prepass: the ray integral stops at the first solid surface.
   this.camera.layers.set(4);renderer.setRenderTarget(this.depthTarget);renderer.setClearColor(0,0);renderer.clear();renderer.render(this.scene,this.camera);

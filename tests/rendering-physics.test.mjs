@@ -5,7 +5,7 @@ import {gunzipSync} from 'node:zlib';
 import {modeVector,propagate,sampleComplex} from '../src/physics.js';
 import {buildSpectrum,GRID} from '../src/experiments.js';
 import {rabbitTarget} from '../src/image-hologram.js';
-import {vectorSample,sampleVectorVolume} from '../src/vector-samples.js';
+import {vectorSample,sampleVectorVolume,chooseProbePoint} from '../src/vector-samples.js';
 import {decodeVolume,sampleField,normalizedFlux,mixSlitPhase} from '../src/volume-data.js';
 const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
 const dot=(a,b)=>a.reduce((n,x,i)=>n+x*b[i],0);
@@ -17,6 +17,47 @@ test('displayed electric and magnetic vectors preserve Maxwell handedness and ph
   assert.deepEqual(s.origin,[4,3,-2]);assert.ok(Math.abs(dot(s.er,k))<1e-7);assert.ok(Math.abs(dot(s.br,k))<1e-7);
   for(let i=0;i<3;i++)assert.ok(Math.abs(flux[i]-e2*k[i])<1e-7);
  }
+});
+
+test('longitudinal samples retain coherent off-axis and on-axis fields on the physical y=0 section',()=>{
+ const beam=(centre,phase)=>({
+  half:8,zMax:30,
+  liveSampler(x,y,z,out){
+   const a=Math.exp(-((x-centre)**2+y*y)/2);
+   out.fill(0);out[0]=a*Math.cos(phase+z*.02);out[1]=a*Math.sin(phase+z*.02);
+   out[4]=-out[0];out[5]=-out[1];return out;
+  }
+ });
+ const left=beam(0,0),right=beam(4,.7);
+ const samples=sampleVectorVolume(left,4,right,'section');
+ assert.ok(samples.length>10&&samples.length<80);
+ assert.ok(samples.every(s=>s.origin[1]===0));
+ assert.ok(samples.some(s=>s.origin[2]===0&&s.envelope>.9));
+ assert.ok(samples.some(s=>-s.origin[2]>3&&s.right.envelope>.3));
+ for(const s of samples){
+  const x=-s.origin[2],f=sampleField(left,x,0,s.z),r=sampleField(right,x,0,s.z);
+  assert.deepEqual(s.er,vectorSample(f,x,0,s.z).er);
+  assert.deepEqual(s.right.bi,vectorSample(r,x,0,s.z).bi);
+ }
+ const shifted=sampleVectorVolume(beam(0,1.2),4,beam(4,-.9),'section');
+ assert.deepEqual(shifted.map(s=>s.origin),samples.map(s=>s.origin));
+ const volumeSamples=sampleVectorVolume(left,4,right,'volume');
+ assert.ok(volumeSamples.length>samples.length*2);
+ assert.ok(volumeSamples.some(s=>Math.abs(s.origin[1])>.1));
+});
+
+test('probe selection respects the preview crop, displayed plane, and phase-independent field strength',()=>{
+ const selected=chooseProbePoint({id:'sound-cell',half:12,viewHeight:2,zMax:20},8,2,(x,y,z,out)=>{
+  assert.ok(Math.abs(x)<=6&&Math.abs(y)<=2&&z===8);
+  out.fill(0);out[9]=Math.exp(-((x-2.8)**2+y*y));
+ });
+ assert.ok(selected.x>2&&selected.x<3);
+ assert.equal(selected.y,0);
+ const plan={planPreview:true,half:4,zMax:6};
+ const centre=chooseProbePoint(plan,4,1,(x,y,z,out)=>{
+  assert.equal(y,0);assert.ok(z>=0&&z<=6);out.fill(0);out[2]=1;
+ });
+ assert.deepEqual(centre,{x:0,y:0,z:4});
 });
 
 test('rabbit image forms from propagation and loses definition away from its image plane',()=>{

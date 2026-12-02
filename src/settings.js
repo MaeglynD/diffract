@@ -13,9 +13,10 @@ function comfortableRange(el){
 export function setupSettings(scene,tex,initial='bunny'){
  let current=initial, lightingPalette='cyan', palettePicked=false;
  const options=appearanceFor(initial);
- function restoreDefaults(){
+ function restoreDefaults(vectors){
   palettePicked=false;
-  Object.assign(options,appearanceFor(current),{palette:lightingPalette});
+  const defaults=appearanceFor(current);
+  Object.assign(options,defaults,{palette:lightingPalette,vectors:vectors??defaults.vectors});
  }
  // Remove only this application's legacy saved display preferences.
  try{for(const key of Object.keys(localStorage))if(/^optics-appearance-v\d+$/.test(key))localStorage.removeItem(key);}catch{}
@@ -28,8 +29,10 @@ export function setupSettings(scene,tex,initial='bunny'){
  document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!document.getElementById('equations').open&&button.getAttribute('aria-expanded')==='true'){open(false);button.focus({preventScroll:true});}});
  function reflect(changed,apply=true){
   if(!changed){
+   const defaults=appearanceFor(current);
    document.getElementById('field-threshold').max=current==='nanojet'?2:.2;
-   document.getElementById('volume-opacity').max=Math.max(1.5,appearanceFor(current).opacity);
+   document.getElementById('volume-opacity').max=Math.max(1.5,defaults.opacity);
+   document.getElementById('vector-scale').max=Math.max(3,2*defaults.gain);
   }
   document.getElementById('phase-reference-setting').hidden=options.display!=='phase';
   document.getElementById('field-sampling-setting').hidden=options.display!=='field';
@@ -40,7 +43,7 @@ export function setupSettings(scene,tex,initial='bunny'){
   for(const el of panel.querySelectorAll('[data-setting-value]')){if(changed&&el.dataset.settingValue!==changed)continue;const key=el.dataset.settingValue,v=options[key];tex(el,key==='gain'?`${v.toFixed(2)}\\lambda`:key==='speed'?`${(1/v).toFixed(1)}\\,\\mathrm{s/cycle}`:key==='density'?String(v):(key==='exposure'||key==='detectorZoom')?`${v.toFixed(2)}\\times`:v.toFixed(key==='threshold'?3:2));}
   document.getElementById('vector-scale-note').textContent=options.vectorScale==='readable'?'A shared local scale reveals weak fields. Directions and relative electric–magnetic lengths are preserved.':'Arrow lengths are proportional to instantaneous field amplitude, with the same scale everywhere.';
   tex(document.getElementById('detector-quantity'),{field:options.planeSampling==='average'?String.raw`E_{y,\mathrm{rms}}/E_0`:String.raw`E_y/E_0`,energy:experiment(current).energyDensity?String.raw`\langle u\rangle/u_0`:String.raw`\langle S_z\rangle`,phase:options.phaseReference==='relative'?String.raw`\arg(\widetilde E_y e^{-ikz})`:String.raw`\arg\widetilde E_y-\omega t`}[options.display]);
-  document.getElementById('detector-image').setAttribute('aria-label',`${{field:options.planeSampling==='average'?'RMS electric field':'Instantaneous electric field',energy:experiment(current).energyDensity?'Mean energy density':'Detector intensity',phase:'Optical phase'}[options.display]}. Click to inspect a point.`);
+  document.getElementById('detector-image').setAttribute('aria-label',`${{field:options.planeSampling==='average'?'RMS electric field':'Instantaneous electric field',energy:experiment(current).energyDensity?'Mean energy density':'Detector intensity',phase:'Optical phase'}[options.display]}. Click or drag to inspect a point. Press Enter to select an illuminated point, then use the arrow keys to move the probe.`);
   const quantity=document.getElementById('detector-quantity'),average=options.planeSampling==='average';
   quantity.disabled=options.display!=='field';
   quantity.title=options.display==='field'?(average?'RMS amplitude is nonnegative. Show the instantaneous signed field.':'Instantaneous signed field. Show RMS amplitude.'):'';
@@ -80,12 +83,13 @@ export function setupSettings(scene,tex,initial='bunny'){
  reflect();
  return {
   options,
+  close(){open(false);},
   setLightingPalette(palette){
    lightingPalette=palette;
    if(!palettePicked && options.palette!==palette){options.palette=palette;save('palette');}
   },
   setDetectorZoom(value){options.detectorZoom=Math.round(Math.max(1,Math.min(5,value))*10)/10;save('detectorZoom');},
-  useExperiment(id){current=id;cancelAnimationFrame(scheduled);scheduled=0;restoreDefaults();reflect(undefined,false);scene.options={...options};}
+  useExperiment(id){current=id;cancelAnimationFrame(scheduled);scheduled=0;restoreDefaults(options.vectors);reflect(undefined,false);scene.options={...options};}
  };
 }
 export function showElement(e,tex){
